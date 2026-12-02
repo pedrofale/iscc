@@ -166,10 +166,21 @@ def _runs():
                    for task, kw in runs["R11"]]
     # R15: R3's design (architecture x selection, ten seeds) on R11's chromosome-arm genome, for the copy
     # number tree benchmark (vault: exp-paper1-cn-trees-architecture): 39 segments give tree methods the
-    # features that R3's 12 do not. Neutral keeps prop_driver 0 on the arm genome's selection.
+    # features that R3's 12 do not. Neutral has no driver genes, as in R3: the arm genome places its
+    # drivers through segment_drivers, which overrides prop_driver, so neutral zeroes every arm's count
+    # (prop_driver 0 alone left the neutral tumours identical to the selected ones).
+    no_drivers = {"segment_drivers": [[0, 0]] * len(ag["selection_params"]["segment_drivers"])}
     runs["R15"] = [(task, dict(kw, cancer=dict(arm_rates), genome=ag["genome_params"],
-                               selection={**ag["selection_params"], **kw["selection"]}))
+                               selection={**ag["selection_params"], **kw["selection"],
+                                          **(no_drivers if "_neutral_" in task else {})}))
                    for task, kw in runs["R3"]]
+    # R16: R15's selected tumours at the package default driver effect of 1.1 instead of the regime's
+    # 1.03, a third level of the selection axis for the copy number tree benchmark. At 1.1 almost every
+    # cell reaches max_birth_rate during the in-situ phase, so competition after the release is nearly
+    # neutral (paper, Methods); 1.03 keeps clones in a full deme differing in division rate.
+    runs["R16"] = [(task.replace("_selected_", "_strong_"),
+                    dict(kw, selection={**kw["selection"], "driver_effects": 1.1}))
+                   for task, kw in runs["R15"] if "_selected_" in task]
     return runs
 
 
