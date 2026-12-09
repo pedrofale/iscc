@@ -23,7 +23,11 @@ Scores (vault: decision-rf-normalisation-and-floor):
                  recent common ancestor of the sampled clones that MEDICC2's inferred ancestor carries.
 
 Methods: ``MEDICC2`` (allele-specific, the ``medicc2`` conda env, ``$ISCC_MEDICC2``) and ``NJ``,
-neighbour joining on the L1 distance between allele-specific profiles, a method-free baseline.
+neighbour joining on the L1 distance between allele-specific profiles, a method-free baseline, and
+``DICE-star`` / ``DICE-bar`` (Weiner and Bansal 2025: root and breakpoint-root distances, balanced minimum
+evolution in fastme; ``$ISCC_DICE`` names DICE's ``core/dice.py``, ``$ISCC_FASTME`` the fastme binary), given
+the same profiles and diploid normal as MEDICC2. A run with some of the methods keeps the saved rows of the
+others when the sample is the same, so a method can be added without rerunning the rest.
 Inputs: ``true`` (the clones' true profiles). The called input (scDNA, HMMcopy) is not wired yet.
 
     python validation/paper/fig4_trees.py run R15 confined_selected_seed1 [--n-cells 300] [--methods MEDICC2,NJ]
@@ -50,6 +54,9 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 TREES = os.environ.get("FIG4_TREES") or os.path.join(REPO, "analysis_data", "cn-trees", "trees.csv")
 OUT = os.path.dirname(TREES)
 MEDICC2 = os.environ.get("ISCC_MEDICC2") or shutil.which("medicc2") or "/opt/anaconda3/envs/medicc2/bin/medicc2"
+DICE = os.environ.get("ISCC_DICE")                       # path to DICE's core/dice.py (github.com/samsonweiner/DICE)
+DICE_PY = os.environ.get("ISCC_DICE_PY") or sys.executable
+FASTME = os.environ.get("ISCC_FASTME") or shutil.which("fastme") or "fastme"
 N_CELLS = 300
 METHODS = ("MEDICC2", "NJ")
 MIN_SPLITS = 5                      # below this many true splits a tree distance says little; flagged in collect
@@ -316,6 +323,33 @@ def run_medicc2(profiles, layout, work, cores=1):
     return (children, root, {n: n for n in leaves}, length), prof
 
 
+def run_dice(profiles, layout, work, breakpoint=False, seed=0):
+    """DICE (Weiner and Bansal 2025) on the clones' allele-specific profiles and a diploid normal, the
+    same input MEDICC2 gets: DICE-star (root distance) or, with ``breakpoint``, DICE-bar (breakpoint root
+    distance), each with balanced minimum evolution in fastme. Returns the tree as
+    ``(children, root, leaf_of, length)``."""
+    if not DICE:
+        raise RuntimeError("set $ISCC_DICE to DICE's core/dice.py")
+    os.makedirs(work, exist_ok=True)
+    n = len(layout)
+    inp = os.path.join(work, "profiles.tsv")
+    recs = [(c, chrom, start, end, f"{int(a)},{int(b)}")
+            for c, (p, m) in list(profiles.items()) + [(NORMAL, ((1,) * n, (1,) * n))]
+            for (chrom, start, end), a, b in zip(layout, p, m)]
+    pd.DataFrame(recs, columns=["CELL", "chrom", "start", "end", "CN states"]).to_csv(inp, sep="\t", index=False)
+    prefix = "bar" if breakpoint else "star"
+    cmd = [DICE_PY, DICE, "-i", inp, "-o", work, "-p", prefix, "-m", "balME", "-f", FASTME, "-z", str(seed)]
+    with open(os.path.join(work, "dice.log"), "w") as log:
+        rc = subprocess.run(cmd + (["-b"] if breakpoint else []), stdout=log, stderr=subprocess.STDOUT).returncode
+    tree = os.path.join(work, f"{prefix}_tree.nwk")
+    if rc != 0 or not os.path.exists(tree):
+        raise RuntimeError(f"DICE failed (exit {rc}); see {os.path.join(work, 'dice.log')}")
+    with open(tree) as f:
+        children, root, length = parse_newick(f.read())
+    leaves = {n for ks in children.values() for n in ks if n not in children}
+    return children, root, {x: x for x in leaves}, length
+
+
 def medicc2_trunk(children, root, prof, layout):
     """MEDICC2's inferred profile of the most recent common ancestor of the tumour clones (the node
     joined to the diploid normal), as ``(cn_p, cn_m)`` over the positions of ``layout``."""
@@ -399,6 +433,9 @@ def score_tree(tree, layout, meta, out, methods=METHODS, cores=1):
             elif m == "MEDICC2":
                 mtree, prof = run_medicc2(profiles, layout, os.path.join(out, "medicc2_true"), cores=cores)
                 row.update(trunk_scores(true_trunk, medicc2_trunk(mtree[0], mtree[1], prof, layout)))
+            elif m in ("DICE-star", "DICE-bar"):
+                mtree = run_dice(profiles, layout, os.path.join(out, m.lower() + "_true"),
+                                 breakpoint=m == "DICE-bar")
             else:
                 raise ValueError(f"unknown method {m}")
             row.update(_score(mtree, children, root, leaf_of) or {})
@@ -409,8 +446,14 @@ def score_tree(tree, layout, meta, out, methods=METHODS, cores=1):
         print(f"{meta.get('simulator')}/{meta.get('tumour')} {m}: " + json.dumps(
             {k: row.get(k) for k in ("nrf", "recall", "nrf_floor", "trunk_recall", "n_leaves", "wall_s", "error")}),
             flush=True)
-    with open(os.path.join(out, "rows.json"), "w") as f:
-        json.dump(dict(rows=rows, n_cells_per_clone=n_of, wall_s=round(time.time() - wall, 1)), f, indent=1)
+    path = os.path.join(out, "rows.json")
+    kept = []
+    if os.path.exists(path):                              # keep the rows of methods not rerun here, when
+        old = json.load(open(path))                       # they were scored on the same sample
+        same = sorted(old.get("n_cells_per_clone", {}).values()) == sorted(n_of.values())
+        kept = [r for r in old["rows"] if r.get("method") not in methods] if same else []
+    with open(path, "w") as f:
+        json.dump(dict(rows=kept + rows, n_cells_per_clone=n_of, wall_s=round(time.time() - wall, 1)), f, indent=1)
     return rows
 
 
