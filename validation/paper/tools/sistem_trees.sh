@@ -10,16 +10,18 @@
 # changes: the population is capped at CAPACITY cells (20,000 by default, near the 15,000 cancer cells of a
 # preview-tier iscc tumour, against the study's 200,000), and "neutral" sets both driver coefficients to 0.
 # min_detectable above the cap runs every population to t_max, as the study's "geK" setting does.
+# STOP_AT sets min_detectable instead: with CAPACITY well above it, the population stops the first time it
+# reaches STOP_AT cells, a growth-only run like an iscc tumour grown to its target size.
 #
 # Environment: CELLMATES_DEV (default: ../Cellmates-dev beside the iscc checkout), SISTEM_PY (the SISTEM
-# env's python), SISTEM_OUT (default analysis_data/cn-trees/sistem), CAPACITY, T_MAX.
+# env's python), SISTEM_OUT (default analysis_data/cn-trees/sistem), CAPACITY, T_MAX, STOP_AT.
 set -euo pipefail
 sel=${1:?selected or neutral}; seed=${2:?seed}; n=${3:-300}
 here=$(cd "$(dirname "$0")/../../.." && pwd)
 cmd=${CELLMATES_DEV:-$here/../Cellmates-dev}
 py=${SISTEM_PY:-/opt/anaconda3/envs/SISTEM/bin/python}
 out=${SISTEM_OUT:-$here/analysis_data/cn-trees/sistem}
-cap=${CAPACITY:-20000}; tmax=${T_MAX:-6000}
+cap=${CAPACITY:-20000}; tmax=${T_MAX:-6000}; stop=${STOP_AT:-$((cap * 10))}
 case $sel in
   selected) coef=(--param CN_coeff=0.02 --param SNV_coeff=0.1) ;;
   neutral)  coef=(--param CN_coeff=0.0 --param SNV_coeff=0.0) ;;
@@ -36,7 +38,7 @@ if [ ! -s "$pop/gs.pkl" ]; then
     --param focal_driver_rate=0.001 --param arm_rate=0.0001 --param chromosomal_rate=0.00005 \
     --param WGD_rate=0.0 --param SNV_driver_rate=0.0005 --param length_mean=1.5 --param mag_mean=1.2 \
     --param focal_gain_rate=0.70 --param chrom_dup_rate=0.5 --param min_mut_fraction=0.005 \
-    --param capacities="$cap" --param min_detectable=$((cap * 10)) > "$pop/stage.log" 2>&1
+    --param capacities="$cap" --param min_detectable=$stop > "$pop/stage.log" 2>&1
 fi
 if [ ! -s "$sim/cell_tree.nwk" ]; then
   "$py" "$wrap" --stage sample --pop-dir "$pop" --out-dir "$sim" --seed "$seed" --num-samples "$n" \
